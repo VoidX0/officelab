@@ -1,0 +1,96 @@
+name: Docker Image CI
+
+on:
+  workflow_dispatch: # 允许手动触发
+  push:
+    branches:
+      - main # 推送到本仓库 main 时也构建（用于首次构建）
+  schedule:
+    - cron: "0 0 * * *" # 每天 UTC 00:00（北京时间 08:00）检查一次
+
+env:
+  IMAGE_NAME: officelab
+  UPSTREAM_REPO: "https://github.com/dream-num/officelab.git"
+  UPSTREAM_BRANCH: "main"
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Convert owner to lowercase
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "OWNER=$OWNER" >> "$GITHUB_ENV"
+          echo "Registry owner set to: $OWNER"
+
+      - name: Get current date
+        id: date
+        run: echo "date=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+
+      - name: Install skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check for upstream git commit updates
+        id: check
+        run: |
+          echo "Checking upstream repo: ${{ env.UPSTREAM_REPO }} on branch ${{ env.UPSTREAM_BRANCH }}"
+
+          UPSTREAM_SHA=$(git ls-remote ${{ env.UPSTREAM_REPO }} refs/heads/${{ env.UPSTREAM_BRANCH }} | awk '{print $1}')
+          echo "Upstream Latest SHA: $UPSTREAM_SHA"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+
+          MY_IMAGE="ghcr.io/${{ env.OWNER }}/${{ env.IMAGE_NAME }}:latest"
+          MY_RECORDED_SHA=$(skopeo inspect --creds "${{ github.repository_owner }}:${{ secrets.GITHUB_TOKEN }}" docker://$MY_IMAGE --format '{{.Labels.upstream_commit}}' 2>/dev/null || echo "none")
+          echo "My Recorded SHA: $MY_RECORDED_SHA"
+
+          if [ "$UPSTREAM_SHA" != "$MY_RECORDED_SHA" ]; then
+            echo "Updates detected! Triggering build."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No updates detected. Skipping build."
+            echo "needs_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout upstream repository
+        if: steps.check.outputs.needs_build == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        uses: actions/checkout@v4
+        with:
+          repository: "dream-num/officelab"
+          ref: ${{ steps.check.outputs.upstream_sha }}
+          path: upstream-src
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.needs_build == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Docker image
+        if: steps.check.outputs.needs_build == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        uses: docker/build-push-action@v5
+        with:
+          context: ./upstream-src
+          file: ./upstream-src/apps/workspace/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER }}/${{ env.IMAGE_NAME }}:latest
+            ghcr.io/${{ env.OWNER }}/${{ env.IMAGE_NAME }}:${{ steps.date.outputs.date }}
+          platforms: linux/amd64
+          build-args: |
+            VITE_UNIVER_LICENSE=${{ secrets.VITE_UNIVER_LICENSE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            upstream_commit=${{ steps.check.outputs.upstream_sha }}
