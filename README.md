@@ -6,7 +6,8 @@ build [OfficeLab](https://github.com/dream-num/officelab)（Univer Workspace）i
 
 - 上游源码：<https://github.com/dream-num/officelab>
 - 镜像：`ghcr.io/voidx0/officelab:latest`（同时推送 `:YYYY-MM-DD`）
-- 工作流：`.github/workflows/build-image.yml`
+- MCP 网关镜像：`ghcr.io/voidx0/officelab-mcp:latest`（由 `.github/workflows/build-mcp-image.yml` 从上游 `apps/mcp/Dockerfile` 构建）
+- 工作流：`.github/workflows/build-image.yml`、`.github/workflows/build-mcp-image.yml`
 - 每天 UTC 00:00（北京时间 08:00）检查上游 `main` 分支；有新的提交时构建并推送
 - 推送到本仓库 `main` 也会触发构建（用于首次构建或调整工作流后重建）
 - 也可以在 GitHub Actions 页面手动触发
